@@ -1,0 +1,35 @@
+name: test-build
+
+# A Windows test build of this branch, for in-game checks of pull requests #9714, #9715 and
+# #9716. Only on this branch of the fork; not part of any pull request. The commit it is based
+# on is the nightly 20261222.1 (a558c23), so that nightly is the "without the fixes" side.
+# It is not an official build: NVF_OFFICIAL_BUILD stays unset, so it sends no reports.
+on:
+  push:
+    branches: [test-build-three-fixes]
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          toolchain: stable
+      - name: Build nvforever
+        run: cargo build --release --locked -p nvforever
+        working-directory: engine
+        env:
+          NVF_CHANNEL: nightly
+          NVF_BUILD_ID: 20261222.1.prtest
+          NVF_GIT_COMMIT: ${{ github.sha }}
+          NVF_BUILD_ORIGIN: ${{ github.repository }}
+      - uses: actions/upload-artifact@v7
+        with:
+          name: nvforever-three-fixes-test
+          path: engine/target/release/nvforever.exe
+          if-no-files-found: error
+          retention-days: 14
