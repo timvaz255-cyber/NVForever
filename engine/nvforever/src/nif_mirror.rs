@@ -17,6 +17,8 @@ use bevy::prelude::*;
 use bevy::camera::primitives::Aabb;
 use fnv_game::nif_blocks::{ModelView, NodeInfo, SceneEdit, SceneIdentity, SceneNode, SceneTarget};
 use fnv_sim::FormId;
+use nvf_assets::anim_play::MaterialTarget;
+use nvf_assets::material_anim::Look;
 use nvf_assets::{bone_overrides::BoneOverrideSystems, GameData, NifHidden, NifMaterial};
 use nvf_play::script::ScriptState;
 use nvf_play::RefVisual;
@@ -136,6 +138,8 @@ struct Memory {
     /// `>= 1.0` restores `AlphaMode::Opaque` [hypothesis, #6760].
     alpha_promoted_opaque: HashSet<Entity>,
     attachment_materials: HashMap<Entity, [f32; 9]>,
+    /// The base texture's scale scripts set on attached shapes (SetTextureTransformKey).
+    attachment_texture_scale: HashMap<Entity, [f32; 2]>,
     attachment_alpha: HashMap<Entity, [f32; 2]>,
     attachment_stencil: HashMap<Entity, [f32; 3]>,
     /// Each model's shapes' NiAlphaProperty and NiStencilProperty values, by shape name.
@@ -1278,6 +1282,7 @@ fn edit_ref(edit: &SceneEdit) -> Option<FormId> {
         | SceneEdit::Attach { r, .. }
         | SceneEdit::Light { r, .. }
         | SceneEdit::Material { r, .. }
+        | SceneEdit::TextureKey { r, .. }
         | SceneEdit::AlphaProperty { r, .. }
         | SceneEdit::StencilProperty { r, .. }
         | SceneEdit::Particle { r, .. } => Some(*r),
@@ -1498,6 +1503,7 @@ fn mirror_game_impl(
         owned,
         alpha_promoted_opaque,
         attachment_materials,
+        attachment_texture_scale,
         attachment_alpha,
         attachment_stencil,
         props,
@@ -1657,7 +1663,7 @@ fn mirror_game_impl(
                     .and_then(|p| nodes.get(p).ok().and_then(|(_, _, ch, _, _, _, _)| ch.and_then(|c| c.iter().nth(*child)))),
                 SceneEdit::Insert { target, .. } | SceneEdit::Attach { target, .. } | SceneEdit::Light { target, .. } => find_ref(root, target, &nodes, rig),
                 SceneEdit::Flags { node, .. } | SceneEdit::Rename { node, .. }
-                | SceneEdit::Remove { node, .. } | SceneEdit::Material { node, .. }
+                | SceneEdit::Remove { node, .. } | SceneEdit::Material { node, .. } | SceneEdit::TextureKey { node, .. }
                 | SceneEdit::AlphaProperty { node, .. } | SceneEdit::StencilProperty { node, .. }
                 | SceneEdit::Particle { node, .. } => find_ref(root, node, &nodes, rig),
                 _ => None,
@@ -1808,6 +1814,26 @@ fn mirror_game_impl(
                     alpha_promoted_opaque.remove(&e);
                 }
             }
+            // JIP's SetTextureTransformKey on an attached model's shape: the scale controllers,
+            // whose one key is the texture's scale all along, as LensN.nif's [design]. The
+            // offsets, the rotation, later keys and other models' shapes stay as they were:
+            // which way an offset key moves the picture has not been looked at in the game
+            // (docs/spec-notes/nif-attachments.md).
+            SceneEdit::TextureKey { controller, key, v, .. } => {
+                let Some(e) = entity else { continue };
+                let attached = nodes.get(e).ok().and_then(|n| n.5);
+                let target = attached.and_then(|a| a.source.texture_controllers.get(controller).copied().flatten());
+                let Some(MaterialTarget::UvScale(axis)) = target.filter(|_| key == 0) else { continue };
+                let scale = attachment_texture_scale.entry(e).or_insert([1.0; 2]);
+                // B42 Optics writes every key each frame while aiming.
+                if std::mem::replace(&mut scale[axis], v) == v {
+                    continue;
+                }
+                let look = Look { scale: *scale, ..Look::stored([0.0; 3], 1.0, 1.0) };
+                mutate_shape_material(e, &drawn, assets.as_deref_mut(), owned, &mut made_now, &mut commands, |m| {
+                    m.base.uv_transform = look.uv_transform();
+                });
+            }
             // Live NiAlphaProperty override (JohnnyGuitar's SetAlphaPropertyValue):
             // updates the drawn shape's private NifMaterial `alpha_mode` across items 0..=5.
             SceneEdit::AlphaProperty { node, item, v, .. } => {
@@ -1921,6 +1947,7 @@ fn mirror_game_impl(
         if !alive { owned.remove(e); }
         alive
     });
+    attachment_texture_scale.retain(|e, _| nodes.get(*e).is_ok_and(|n| n.5.is_some()));
     attachment_alpha.retain(|e, _| {
         let alive = nodes.get(*e).is_ok_and(|n| n.5.is_some());
         if !alive { owned.remove(e); }

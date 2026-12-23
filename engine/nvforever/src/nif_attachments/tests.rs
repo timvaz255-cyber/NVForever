@@ -198,6 +198,58 @@ fn single_file(unnamed: bool) -> Vec<u8> {
     )
 }
 
+/// A lens's crosshair shape as B42 Optics' `LensN.nif` has them: two
+/// controllers scale the base texture along U and V, a third moves it along U, each with the
+/// one key that restates the identity [observed: `fnvtool nif decode`].
+fn lens_file() -> Vec<u8> {
+    let texturing = {
+        let mut w = Bytes::default();
+        w.u32(u32::MAX).u32(0).i32(7).u16(4).u32(9).u8(1);
+        w.i32(-1).u16(12800).u8(1).f(&[0., 0., 1., 1., 0.]).u32(1).f(&[0.5, 0.5]);
+        w.0.extend([0u8; 8]);
+        w.u32(0);
+        w.0
+    };
+    let controller = |next: i32, interpolator: i32, operation: u32| {
+        let mut w = Bytes::default();
+        w.i32(next).u16(72).f(&[1., 0., 0., 0.5]).i32(6);
+        w.i32(interpolator).u8(0).u32(0).u32(operation);
+        w.0
+    };
+    let interpolator = |data: i32| {
+        let mut w = Bytes::default();
+        w.f(&[f32::MIN]).i32(data);
+        w.0
+    };
+    let one_key = |value: f32| {
+        let mut w = Bytes::default();
+        w.u32(1).u32(1).f(&[0., value]);
+        w.0
+    };
+    let mut crosshair = Bytes::default();
+    av(&mut crosshair, 2, [2., 0., 0.], &[4, 5, 6]);
+    crosshair.i32(3).i32(-1).u32(0).i32(-1).u8(0);
+    nif(
+        &[
+            ("BSFadeNode", node(0, [3., 4., 5.], &[1])),
+            ("NiNode", node(1, [1., 0., 0.], &[2])),
+            ("NiTriStrips", crosshair.0),
+            ("NiTriStripsData", geometry(1.)),
+            ("NiMaterialProperty", material(11.)),
+            ("BSShaderPPLightingProperty", lit_shader()),
+            ("NiTexturingProperty", texturing),
+            ("NiTextureTransformController", controller(8, 10, 3)),
+            ("NiTextureTransformController", controller(9, 10, 4)),
+            ("NiTextureTransformController", controller(-1, 11, 0)),
+            ("NiFloatInterpolator", interpolator(12)),
+            ("NiFloatInterpolator", interpolator(13)),
+            ("NiFloatData", one_key(1.)),
+            ("NiFloatData", one_key(0.)),
+        ],
+        &["OwnedNifRoot", "BranchA", "LensGrid"],
+    )
+}
+
 struct Files(PathBuf);
 impl Files {
     fn new() -> Self {
@@ -218,6 +270,7 @@ impl Files {
             ("unique.nif", single_file(false)),
             ("unnamed.nif", single_file(true)),
             ("multiple.nif", multiple_file()),
+            ("lens.nif", lens_file()),
         ] {
             std::fs::write(root.join("meshes/owned").join(name), bytes).unwrap();
         }
@@ -226,7 +279,7 @@ impl Files {
 }
 impl Drop for Files {
     fn drop(&mut self) {
-        for name in ["duplicate.nif", "unique.nif", "unnamed.nif", "multiple.nif"] {
+        for name in ["duplicate.nif", "unique.nif", "unnamed.nif", "multiple.nif", "lens.nif"] {
             let _ = std::fs::remove_file(self.0.join("meshes/owned").join(name));
         }
         for dir in [
@@ -1224,6 +1277,9 @@ fn player_attachment_attaches_and_detaches_on_both_first_and_third_person_rigs()
             let mat = app.world().resource::<Assets<NifMaterial>>().get(mat_handle).unwrap();
             assert!(mat.extension.first_person && mat.extension.shade_light, "1st-person attachment uses arms_material");
         }
+        // SwapTexture finds the player's shapes by this mark and name (`texture_swap`).
+        assert!(app.world().get::<crate::texture_swap::PlayerShape>(e).is_some());
+        assert_eq!(app.world().get::<nvf_assets::actor::ShapeName>(e).unwrap().0, "uniqueshape_owned");
     }
     assert!(saw_body && saw_arms, "expected one BODY_LAYER and one ARMS_LAYER mesh");
 
@@ -1851,4 +1907,34 @@ fn base_weapon_attach_replay_survives_same_frame_player_body_rebuild() {
     assert_eq!(meshes(&mut app).len(), 2, "replayed base-WEAP attachment must spawn on both rebuilt player rigs");
     assert_eq!(app.world().get::<Children>(new_third_weapon).unwrap().len(), 1);
     assert_eq!(app.world().get::<Children>(new_first_weapon).unwrap().len(), 1);
+}
+
+/// JIP's SetTextureTransformKey, as B42 Optics sizes its crosshair: the second argument counts
+/// the shape's texture controllers, and the two that scale do so about the texture's middle.
+/// The offset key and a controller the shape lacks change nothing.
+#[test]
+fn a_texture_transform_key_scales_an_attached_shape() {
+    let (mut app, _files, _, _) = fixture(false);
+    attach(&mut app, "OwnedReference", 3, "Socket", "lens.nif");
+    app.update();
+    let lens = meshes(&mut app)[0];
+    let drawn = |app: &App| {
+        let h = app.world().get::<MeshMaterial3d<NifMaterial>>(lens).unwrap().0.clone();
+        app.world().resource::<Assets<NifMaterial>>().get(&h).unwrap().base.uv_transform
+    };
+    let set = |app: &mut App, controller: usize, v: f32| {
+        query(app, &format!("OwnedReference.SetTextureTransformKey \"LensGrid_Owned\" {controller} 0 {v}"));
+        app.update();
+    };
+    let edge = bevy::math::Vec2::new(1.0, 0.0);
+    assert!(drawn(&app).transform_point2(edge).abs_diff_eq(edge, 1e-6));
+    set(&mut app, 0, 0.5);
+    assert!(drawn(&app).transform_point2(edge).abs_diff_eq(bevy::math::Vec2::new(0.75, 0.0), 1e-6), "along U only");
+    set(&mut app, 1, 0.5);
+    let sized = drawn(&app);
+    assert!(sized.transform_point2(edge).abs_diff_eq(bevy::math::Vec2::new(0.75, 0.25), 1e-6));
+    assert!(sized.transform_point2(bevy::math::Vec2::splat(0.5)).abs_diff_eq(bevy::math::Vec2::splat(0.5), 1e-6));
+    set(&mut app, 2, 0.5);
+    set(&mut app, 7, 0.5);
+    assert_eq!(drawn(&app), sized);
 }

@@ -3266,7 +3266,7 @@ settexturepath	nvse_other
 settexturesetflag	nvse_jip5
 settexturesettexture	nvse_jip4
 settexturesettraitnumeric	nvse_jip5
-settexturetransformkey	nvse_unlisted2
+settexturetransformkey	nif_blocks
 settfcangle	nvse_sup3
 settfcangleex	nvse_sup3
 settfcpos	nvse_sup3

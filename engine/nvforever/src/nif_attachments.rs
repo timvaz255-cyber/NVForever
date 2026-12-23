@@ -648,6 +648,18 @@ fn produce_game_with_cache(
                 commands.entity(entity).insert(crate::player_body::PlayerThirdLayer);
             }
         }
+        // The player's shapes are found by name for SwapTexture (`texture_swap`): B42 Optics
+        // gives each weapon its own crosshair on the lens it attached.
+        if key.reference == fnv_sim::FormId::PLAYER_REF.0 {
+            for (object, &entity) in model.objects.iter().zip(&entities) {
+                if let Some(name) = object.name.as_ref().filter(|_| object.shape.is_some()) {
+                    commands.entity(entity).insert((
+                        crate::texture_swap::PlayerShape,
+                        nvf_assets::actor::ShapeName(format!("{name}{suffix}").to_ascii_lowercase()),
+                    ));
+                }
+            }
+        }
         let is_overlay = fnv_game::nvse_jg_nif::is_camera_overlay_ref(fnv_sim::FormId(key.reference));
         if is_overlay {
             for (object, &entity) in model.objects.iter().zip(&entities) {

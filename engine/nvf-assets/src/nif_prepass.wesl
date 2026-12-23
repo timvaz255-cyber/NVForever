@@ -12,6 +12,8 @@ import bevy_pbr::{
 };
 @if(VISIBILITY_RANGE_DITHER) import bevy_pbr::render::pbr_functions::visibility_range_dither;
 @if(FIRST_PERSON_DEPTH) import nvf_assets::first_person_depth::squeeze;
+@if(FIRST_PERSON_DEPTH && LENS_PICTURE) import nvf_assets::first_person_depth::{set_back, lens_picture_back};
+@if(FIRST_PERSON_DEPTH && LENS_PICTURE && !MAY_DISCARD) import bevy_pbr::render::mesh_view_bindings::view;
 @if(MOTION_VECTOR_PREPASS) import bevy_pbr::render::pbr_prepass_functions::calculate_motion_vector;
 @if(MAY_DISCARD) import bevy_pbr::{
     render::pbr_types,
@@ -25,10 +27,16 @@ import bevy_pbr::{
 
 // A first-person shape (nif_material.rs "First-person depth") writes its depth squeezed
 // in front of the world, as the main pass does.
+// As nif_material.wesl `first_person_z`, for a lens's picture LENS_PICTURE_MAIN further away.
+@if(FIRST_PERSON_DEPTH) fn first_person_z(in: VertexOutput) -> f32 {
+    @if(LENS_PICTURE && VERTEX_UVS_A) return set_back(in.position.z, view.clip_from_view[3][2], lens_picture_back(in.uv));
+    @if(!(LENS_PICTURE && VERTEX_UVS_A)) return in.position.z;
+}
+
 @if(FIRST_PERSON_DEPTH && !MOTION_VECTOR_PREPASS) @fragment
 fn fragment(in: VertexOutput) -> @builtin(frag_depth) f32 {
     test_fragment(in);
-    return squeeze(in.position.z);
+    return squeeze(first_person_z(in));
 }
 
 @if(!FIRST_PERSON_DEPTH && !MOTION_VECTOR_PREPASS && !COVERAGE_MASK) @fragment
@@ -57,7 +65,7 @@ fn fragment(in: VertexOutput) -> MotionOutput {
     test_fragment(in);
     var out: MotionOutput;
     out.motion_vector = calculate_motion_vector(in.world_position, in.previous_world_position);
-    @if(FIRST_PERSON_DEPTH) out.depth = squeeze(in.position.z);
+    @if(FIRST_PERSON_DEPTH) out.depth = squeeze(first_person_z(in));
     @if(!FIRST_PERSON_DEPTH && UNCLIPPED_DEPTH_ORTHO_EMULATION) out.depth = in.unclipped_depth;
     return out;
 }

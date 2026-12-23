@@ -732,6 +732,7 @@ fn mirror_dirty_gate_skips_untouched_and_republishes_on_every_input_change() {
             material: Some([0.5; 9]),
             alpha: None,
             stencil: None,
+            texture_controllers: Vec::new(),
         },
         material: Some([0.5; 9]),
         emitter_owner: None,

@@ -88,3 +88,26 @@ fn first_person_shaders_scale_the_flashlight_and_world_shaders_do_not() {
         );
     }
 }
+
+/// A lens's picture (nif_material.rs "Lens pictures"): the main pass and every depth prepass a
+/// first-person shape takes compile with its set-back depth, and no other first-person shape
+/// carries it.
+#[test]
+fn a_lens_picture_compiles_set_back_in_both_passes() {
+    let mut compiler = Compiler::with_reflection_gate();
+    for (shader, extra) in [
+        ("nvf_assets/nif_material.wesl", &["FIRST_PERSON_DEPTH"][..]),
+        ("nvf_assets/nif_material.wesl", &["FIRST_PERSON_DEPTH", "MAY_DISCARD"][..]),
+        ("nvf_assets/nif_material.wesl", &["FIRST_PERSON_DEPTH", "SHADE_LIGHT", "NVF_SURFACE_BUFFER"][..]),
+        ("nvf_assets/nif_prepass.wesl", &["PREPASS_PIPELINE", "DEPTH_PREPASS", "FIRST_PERSON_DEPTH"][..]),
+        ("nvf_assets/nif_prepass.wesl", &["PREPASS_PIPELINE", "DEPTH_PREPASS", "FIRST_PERSON_DEPTH", "MAY_DISCARD"][..]),
+        ("nvf_assets/nif_prepass.wesl", &["PREPASS_PIPELINE", "DEPTH_PREPASS", "MOTION_VECTOR_PREPASS", "PREPASS_FRAGMENT", "FIRST_PERSON_DEPTH"][..]),
+        ("nvf_assets/nif_prepass.wesl", &["PREPASS_PIPELINE", "DEPTH_PREPASS", "MOTION_VECTOR_PREPASS", "PREPASS_FRAGMENT", "FIRST_PERSON_DEPTH", "MAY_DISCARD"][..]),
+    ] {
+        let has = |c: &Compiled| c.module.functions.iter().any(|(_, f)| f.name.as_deref().is_some_and(|n| n.contains("set_back")));
+        assert!(!has(&compiler.compile(shader, extra)), "{shader} {extra:?}: any other shape at its own depth");
+        let mut lens = extra.to_vec();
+        lens.push("LENS_PICTURE");
+        assert!(has(&compiler.compile(shader, &lens)), "{shader} {lens:?}");
+    }
+}

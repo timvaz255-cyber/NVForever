@@ -11,8 +11,26 @@ pub struct ModelObject {
     pub material: Option<[f32; 9]>,
     pub alpha: Option<[f32; 2]>,
     pub stencil: Option<[f32; 3]>,
+    /// What each NiTextureTransformController on its NiTexturingProperty drives of the base
+    /// texture, in the property's own order (`None`: another texture's, or not known).
+    pub texture_controllers: Vec<Option<MaterialTarget>>,
     pub shape: Option<usize>,
     pub rig_node: Option<usize>,
+}
+
+/// The texture controllers a property lists, first to last (`next_controller`).
+fn controllers_of(property: &Struct, dec: &Decoded) -> Vec<Option<MaterialTarget>> {
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    let mut at = property.block_ref("controller");
+    while let Some(c) = at.filter(|&c| c >= 0 && seen.insert(c)) {
+        let Some(controller) = dec.get(c) else { break };
+        if dec.is_a(c as usize, "NiTextureTransformController") {
+            out.push(texture_target(controller));
+        }
+        at = controller.block_ref("next_controller");
+    }
+    out
 }
 
 pub(super) fn objects(
@@ -46,6 +64,7 @@ pub(super) fn objects(
         let mut material = None;
         let mut alpha = None;
         let mut stencil = None;
+        let mut texture_controllers = Vec::new();
         for &p in raw.refs("properties").unwrap_or_default() {
             let Some(value) = dec.get(p) else { continue };
             if p >= 0 && dec.is_a(p as usize, "NiMaterialProperty") {
@@ -72,6 +91,8 @@ pub(super) fn objects(
                     value.int("flags").unwrap_or(0) as f32,
                     value.int("threshold").unwrap_or(0) as f32,
                 ]);
+            } else if p >= 0 && dec.is_a(p as usize, "NiTexturingProperty") {
+                texture_controllers = controllers_of(value, dec);
             } else if p >= 0 && dec.is_a(p as usize, "NiStencilProperty") {
                 stencil = Some([
                     value.int("flags").unwrap_or(0) as f32,
@@ -100,6 +121,7 @@ pub(super) fn objects(
             material,
             alpha,
             stencil,
+            texture_controllers,
             shape: shapes.get(&block).copied(),
             rig_node: rig.and_then(|index| index.get(&block).copied()),
         });

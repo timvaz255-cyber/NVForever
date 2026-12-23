@@ -909,6 +909,7 @@ fn attached_overlay_particle_consumer_reads_mutates_and_isolates_from_placed_sys
             material: None,
             alpha: None,
             stencil: None,
+            texture_controllers: Vec::new(),
             shape: None,
             rig_node: None,
         },

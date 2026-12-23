@@ -138,6 +138,9 @@ pub enum SceneEdit {
     Light { r: FormId, target: String, name: String, light: FormId, offset: [f32; 3] },
     /// One NiMaterialProperty value of a shape (`id` 0-8, as in [`SceneNode::material`]).
     Material { r: FormId, node: String, id: usize, v: f32 },
+    /// One key of a shape's texture controllers (JIP's SetTextureTransformKey): `controller`
+    /// counts the NiTextureTransformControllers on its NiTexturingProperty, 0 first.
+    TextureKey { r: FormId, node: String, controller: usize, key: usize, v: f32 },
     /// One NiAlphaProperty value of a shape (`item`: 0 blendEnable, 1 srcBlend,
     /// 2 dstBlend, 3 testEnable, 4 testMode, 5 threshold; JohnnyGuitar's
     /// SetAlphaPropertyValue, `crate::nvse_jg_nif`).
@@ -166,7 +169,7 @@ impl SceneEdit {
             Self::Translation { r, .. } | Self::Rotation { r, .. } | Self::Scale { r, .. }
             | Self::Flags { r, .. } | Self::ChildFlags { r, .. } | Self::Rename { r, .. }
             | Self::Remove { r, .. } | Self::Insert { r, .. } | Self::Attach { r, .. } | Self::Light { r, .. }
-            | Self::Material { r, .. } | Self::AlphaProperty { r, .. } | Self::StencilProperty { r, .. }
+            | Self::Material { r, .. } | Self::TextureKey { r, .. } | Self::AlphaProperty { r, .. } | Self::StencilProperty { r, .. }
             | Self::Particle { r, .. } => *r,
         }
     }
@@ -652,7 +655,8 @@ impl SceneMirror {
             SceneEdit::Translation { node, .. } | SceneEdit::Rotation { node, .. }
             | SceneEdit::Scale { node, .. } | SceneEdit::Flags { node, .. }
             | SceneEdit::ChildFlags { node, .. } | SceneEdit::Remove { node, .. }
-            | SceneEdit::Material { node, .. } | SceneEdit::AlphaProperty { node, .. }
+            | SceneEdit::Material { node, .. } | SceneEdit::TextureKey { node, .. }
+            | SceneEdit::AlphaProperty { node, .. }
             | SceneEdit::StencilProperty { node, .. } | SceneEdit::Particle { node, .. } => node,
             SceneEdit::ForModel { .. } => return SceneTarget::Missing,
         };
@@ -1228,6 +1232,7 @@ pub const NIF_BLOCK_FUNCTIONS: &[&str] = &[
     "removelight",
     "getmaterialpropertyvalue",
     "setmaterialpropertyvalue",
+    "settexturetransformkey",
     "modelhasblock",
     // JIP LN's references and physics (`crate::nvse_jip13`, `crate::nvse_jip14`).
     "synchronizeposition",
@@ -1660,6 +1665,26 @@ pub(crate) fn call(g: &mut Game, name: &str, subject: Option<FormId>, args: &[XV
             }
             if found {
                 g.scene.queue_for(view, SceneEdit::Material { r, node, id, v });
+            }
+            zero
+        }
+        // `block controller key value`: one key of one of the block's texture controllers, for
+        // the engine to draw; 0 [observed: ext-unlisted-rest.md]. The second argument counts
+        // the controllers on the block's NiTexturingProperty [hypothesis: B42 Optics writes
+        // the scale with 0 and 1 on a block whose first two controllers scale, and with 2 and
+        // 3 on one whose third and fourth do; ln_B42Optics.txt, LensN.nif]. It names no
+        // player model: both take it, as AttachModel's.
+        "settexturetransformkey" => {
+            let (node, c, k, v) = (text(args, 0), num(args, 1, -1.0), num(args, 2, -1.0), num(args, 3, f64::NAN));
+            if !(0.0..256.0).contains(&c) || !(0.0..65536.0).contains(&k) || !v.is_finite() {
+                return Some(Ok(zero));
+            }
+            let both = r == FormId::PLAYER_REF && g.scene.uses_separate_player_models();
+            let views: &[ModelView] = if both { &[ModelView::ThirdPerson, ModelView::FirstPerson] } else { &[ModelView::Reference] };
+            for &view in views {
+                if g.scene.tree_for(r, view).is_some_and(|t| find(t, &node).is_some()) {
+                    g.scene.queue_for(view, SceneEdit::TextureKey { r, node: node.clone(), controller: c as usize, key: k as usize, v: v as f32 });
+                }
             }
             zero
         }

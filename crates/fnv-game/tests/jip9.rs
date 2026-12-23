@@ -448,3 +448,26 @@ fn material_property_value_routes_player_first_and_third_person_models() {
     g.senses.first_person = true;
     assert!((n(&mut g, "PlayerREF.GetMaterialPropertyValue \"LensMesh:0\" 7") - 0.25).abs() < 1e-6);
 }
+
+#[test]
+fn a_texture_transform_key_reaches_both_player_models_and_only_a_known_block() {
+    let f = fixture();
+    let mut g = game(&f);
+    g.scene.use_separate_player_models();
+    for view in [ModelView::ThirdPerson, ModelView::FirstPerson] {
+        g.scene.set_tree_for(
+            FormId::PLAYER_REF,
+            view,
+            vec![node("Scene Root", None, [0.0; 3], [0.0; 3], None), node("LensGrid", Some(0), [0.0; 3], [0.0; 3], None)],
+        );
+    }
+    assert_eq!(n(&mut g, "PlayerREF.SetTextureTransformKey \"LensGrid\" 1 0 0.37"), 0.0);
+    let key = |view| SceneEdit::ForModel {
+        view,
+        edit: Box::new(SceneEdit::TextureKey { r: FormId::PLAYER_REF, node: "LensGrid".into(), controller: 1, key: 0, v: 0.37 }),
+    };
+    assert_eq!(g.scene.take_edits(), [key(ModelView::ThirdPerson), key(ModelView::FirstPerson)]);
+    n(&mut g, "PlayerREF.SetTextureTransformKey \"NoSuchBlock\" 0 0 0.37");
+    n(&mut g, "PlayerREF.SetTextureTransformKey \"LensGrid\" (-1) 0 0.37");
+    assert!(g.scene.take_edits().is_empty());
+}

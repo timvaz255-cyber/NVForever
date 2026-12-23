@@ -662,6 +662,23 @@ pub fn share_material_tracks(clip: &mut Clip, material: &HashMap<String, Vec<Str
     shapes
 }
 
+/// What an NiTextureTransformController drives: the base texture (slot 0) of its
+/// NiTexturingProperty by operation 0 TT_TRANSLATE_U, 1 TT_TRANSLATE_V, 2 TT_ROTATE, 3
+/// TT_SCALE_U, 4 TT_SCALE_V [documented: nif.xml TransformMember]; `None` for another texture.
+fn texture_target(c: &Struct) -> Option<MaterialTarget> {
+    if c.int("texture_slot").unwrap_or(0) != 0 || c.int("shader_map").unwrap_or(0) != 0 {
+        return None;
+    }
+    match c.int("operation") {
+        Some(0) => Some(MaterialTarget::UvOffset(0)),
+        Some(1) => Some(MaterialTarget::UvOffset(1)),
+        Some(2) => Some(MaterialTarget::UvRotate),
+        Some(3) => Some(MaterialTarget::UvScale(0)),
+        Some(4) => Some(MaterialTarget::UvScale(1)),
+        _ => None,
+    }
+}
+
 /// The material tracks of the controllers no sequence drives ([`free_material_tracks`]);
 /// `inactive` also takes those without the Active flag, for effect models
 /// ([`effect_clip`]). The one reader of such controllers: placed objects play them
@@ -689,20 +706,8 @@ fn material_tracks_of_own(file: &NifFile, dec: &Decoded, inactive: bool) -> Vec<
         let Some(prop) = c.block_ref("target").filter(|&t| t >= 0) else { continue };
         let what = match target {
             "NiTextureTransformController" => {
-                // Base texture (slot 0) of the NiTexturingProperty; operation 0
-                // TT_TRANSLATE_U, 1 TT_TRANSLATE_V, 2 TT_ROTATE, 3 TT_SCALE_U, 4
-                // TT_SCALE_V [documented: nif.xml TransformMember].
-                if c.int("texture_slot").unwrap_or(0) != 0 || c.int("shader_map").unwrap_or(0) != 0 {
-                    continue;
-                }
-                match c.int("operation") {
-                    Some(0) => MaterialTarget::UvOffset(0),
-                    Some(1) => MaterialTarget::UvOffset(1),
-                    Some(2) => MaterialTarget::UvRotate,
-                    Some(3) => MaterialTarget::UvScale(0),
-                    Some(4) => MaterialTarget::UvScale(1),
-                    _ => continue,
-                }
+                let Some(target) = texture_target(c) else { continue };
+                target
             }
             // On the shape's shader property, not its material.
             "BSRefractionStrengthController" if dec.is_a(prop as usize, "BSShaderPPLightingProperty") => MaterialTarget::Refraction,

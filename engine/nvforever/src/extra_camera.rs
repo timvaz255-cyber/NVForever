@@ -479,13 +479,30 @@ fn teardown_all(
 /// unlit and out of the fog, with every authored map cleared as other unlit copies are
 /// (`authored::clear_for_unlit_copy`): Bevy runs the depth-map parallax before its unlit
 /// test, so a height-mapped screen would otherwise shift the feed.
+///
+/// On a lens in the player's hands the picture is drawn behind the lens's other layers
+/// (`NifSurface::lens_picture`; nif_material.rs "Lens pictures").
 fn projected_copy(source: &NifMaterial, image: &Handle<Image>) -> NifMaterial {
     let mut copy = source.clone();
     copy.base.base_color_texture = Some(image.clone());
     copy.base.unlit = true;
     copy.base.fog_enabled = false;
     nvf_assets::authored::clear_for_unlit_copy(&mut copy);
+    copy.extension.lens_picture = true;
     copy
+}
+
+/// Whether nothing of a picture on this material is seen: a blended screen at alpha 0, as a
+/// script's material alpha makes a solid one too (`nif_mirror::set_material`).
+fn faded_out(screen: &NifMaterial) -> bool {
+    screen.base.base_color.alpha() <= 0.0 && matches!(screen.base.alpha_mode, AlphaMode::Blend)
+}
+
+/// The screen's own material, beneath a cloak, an effect shader's holed copy and the picture.
+fn screen_material<'a>(e: Entity, drawn: &'a DrawnMaterials) -> Option<&'a Handle<NifMaterial>> {
+    let (handle, blend, drawing, holed, projected) = drawn.get(e).ok()?;
+    let worn = nvf_assets::nif_material::plain_material(nvf_assets::nif_surface_blend::source_material(handle, blend)?, drawing);
+    Some(nvf_assets::nif_material::unprojected(nvf_assets::nif_material::unholed(worn, holed), projected))
 }
 
 fn bind_target_material(
@@ -696,8 +713,11 @@ fn sync_game_with_cache(
 
         // Gate dormant PiP cameras off when the target lens mesh is hidden (e.g. hipfire or
         // holstering), preserving any already-bound material so first-frame ADS reveal has zero
-        // material-clone churn [design].
-        if is_target_hidden(target_entity, nodes) {
+        // material-clone churn [design]. The same when a script has faded the picture out
+        // (`faded_out`): B42 Optics leaves its lens shown and its camera projected with the gun
+        // down, and the world was drawn a second time every frame from the first aim on.
+        let unseen = || screen_material(target_entity, drawn).and_then(|h| materials.get(h)).is_some_and(faded_out);
+        if is_target_hidden(target_entity, nodes) || unseen() {
             if let Some(live) = state.active.get(key) {
                 if let Ok((mut camera, ..)) = live_cams.get_mut(live.camera_entity) {
                     if camera.is_active {
@@ -1408,6 +1428,52 @@ mod tests {
         *app.world_mut().get_mut::<Visibility>(lens).unwrap() = Visibility::Inherited;
         run_sync(&mut app, &game);
         assert!(app.world().get::<Camera>(cam_e).unwrap().is_active);
+    }
+
+    /// B42 Optics' lens: its picture faded out by the material alpha when the gun comes down.
+    /// The camera stops while nothing of the picture is seen and starts in the frame it is
+    /// again, and the picture is marked to lie behind the lens's other layers.
+    #[test]
+    fn a_picture_a_script_faded_out_stops_its_camera() {
+        use nvf_assets::nif_material::ProjectedCopy;
+        let tw = TestWorld::build();
+        let mut game = tw.game();
+        let (mut app, _, lens, orig_mat) = base_app();
+        assert_eq!(run_script(&mut game, "OpticRef.AttachExtraCamera \"Optic\" 1 \"ScopeAnchor\""), 1.0);
+        assert_eq!(run_script(&mut game, "OpticRef.ProjectExtraCamera \"Optic\" \"ScopeLens\" 12 256"), 1.0);
+        run_sync(&mut app, &game);
+        let mut cam_q = app.world_mut().query_filtered::<Entity, With<ExtraCameraTag>>();
+        let camera = cam_q.single(app.world()).expect("the picture's camera");
+
+        // As a script's edit does (nif_mirror.rs `set_material`, `put_own_material`): a new own
+        // material beneath the picture.
+        let mut fade = |app: &mut App, alpha: f32| {
+            let mut m = app.world().resource::<Assets<NifMaterial>>().get(&orig_mat).unwrap().clone();
+            m.base.base_color.set_alpha(alpha);
+            m.base.alpha_mode = if alpha < 1.0 { AlphaMode::Blend } else { AlphaMode::Opaque };
+            let source = app.world_mut().resource_mut::<Assets<NifMaterial>>().add(m);
+            let copy = app.world().get::<ProjectedCopy>(lens).unwrap().copy.clone();
+            app.world_mut().entity_mut(lens).insert(ProjectedCopy { source, copy });
+            run_sync(app, &game);
+            let drawn = app.world().get::<MeshMaterial3d<NifMaterial>>(lens).unwrap().0.clone();
+            let drawn = app.world().resource::<Assets<NifMaterial>>().get(&drawn).unwrap().clone();
+            assert!(drawn.extension.lens_picture, "alpha {alpha}");
+            assert!(drawn.base.base_color_texture.is_some(), "alpha {alpha}: the picture stays bound");
+            assert_eq!(drawn.base.base_color.alpha(), alpha, "the script's own fade");
+            app.world().get::<Camera>(camera).unwrap().is_active
+        };
+        assert!(fade(&mut app, 1.0));
+        assert!(fade(&mut app, 0.5), "part of the way: still filmed");
+        assert!(!fade(&mut app, 0.0), "faded out: the world is not drawn for it");
+        assert!(fade(&mut app, 1.0), "back in the frame it is seen again");
+    }
+
+    /// A solid screen whose file has alpha 0 is drawn solid, so it is filmed.
+    #[test]
+    fn only_a_blended_screen_at_alpha_0_counts_as_unseen() {
+        let screen = |alpha_mode: AlphaMode, alpha: f32| nvf_assets::nif_material::nif_material(StandardMaterial { alpha_mode, base_color: Color::WHITE.with_alpha(alpha), ..default() });
+        assert!(faded_out(&screen(AlphaMode::Blend, 0.0)) && !faded_out(&screen(AlphaMode::Blend, 0.01)));
+        assert!(!faded_out(&screen(AlphaMode::Opaque, 0.0)));
     }
 
     #[test]

@@ -51,6 +51,10 @@
 // nif_material.rs "First-person depth"): the fragment's depth is written squeezed into the
 // nearest share of the depth range (first_person_depth.wesl), so the world never hides it.
 //
+// LENS_PICTURE (with FIRST_PERSON_DEPTH; nif_material.rs "Lens pictures"): the picture an extra
+// camera projects on a lens in the player's hands, its depth set back behind the lens's other
+// layers.
+//
 // TERRAIN_ANTI_TILING with TERRAIN_SEPARATE (the landscape's own materials with Terrain
 // anti-tiling on, main pass; nif_material.rs "Landscape anti-tiling", [design, #2551]): the
 // surface is set up by nvf_assets terrain_pbr.wesl (`terrain_pbr_standard`), its diffuse
@@ -962,6 +966,14 @@ const EYE_CORNER_DARKEN: f32 = 0.30;
     return 1.0 - EYE_LIMBUS_DARKEN * exp(-x * x);
 }
 
+// The depth of a first-person fragment before the squeeze: a lens's picture lies a little
+// behind its place, so the lens's other layers are drawn over it (nif_material.rs "Lens
+// pictures").
+@if(FIRST_PERSON_DEPTH) fn first_person_z(in: VertexOutput) -> f32 {
+    @if(LENS_PICTURE && VERTEX_UVS_A) return first_person_depth::set_back(in.position.z, view.clip_from_view[3][2], first_person_depth::lens_picture_back(in.uv) - first_person_depth::LENS_PICTURE_MAIN);
+    @if(!(LENS_PICTURE && VERTEX_UVS_A)) return in.position.z;
+}
+
 // A first-person shape (nif_material.rs "First-person depth"): its colour, at its depth
 // squeezed in front of the world.
 @if(FIRST_PERSON_DEPTH) @fragment
@@ -970,8 +982,8 @@ fn fragment(
     @builtin(front_facing) is_front: bool,
 ) -> FirstPersonOutput {
     let out = nif_fragment(in, is_front);
-    @if(!NVF_SURFACE_BUFFER) return FirstPersonOutput(out.color, first_person_depth::squeeze(in.position.z));
-    @if(NVF_SURFACE_BUFFER) return FirstPersonOutput(out.color, first_person_depth::squeeze(in.position.z), vec4(0.0), vec4(0.0));
+    @if(!NVF_SURFACE_BUFFER) return FirstPersonOutput(out.color, first_person_depth::squeeze(first_person_z(in)));
+    @if(NVF_SURFACE_BUFFER) return FirstPersonOutput(out.color, first_person_depth::squeeze(first_person_z(in)), vec4(0.0), vec4(0.0));
 }
 @if(!FIRST_PERSON_DEPTH) @fragment
 fn fragment(
